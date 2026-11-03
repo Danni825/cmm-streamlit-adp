@@ -1,127 +1,73 @@
-# CMM 健康档案：ADP 接入版 Streamlit
+# CMM Streamlit：居民GNB12 / 管理员LR28
 
-本程序连接你已在腾讯云 ADP 中跑通的 `cmm_streamlit_v1` 工作流，提供居民/管理员登录、档案操作、动态筛查表单、预测报告、归档状态、报告下载和报告追问。
+与本次生成的 `CMM_居民GNB12_管理员LR28_ADP导入包.zip` 配套。
 
-`session_token` 和 `record_ticket` 由页面自动保存并随请求传入，无需手动复制 JSON。32 项筛查字段由你的档案服务实时返回，页面不固定指南 ID 或模型预测值。
+| 身份 | 填写表单 | 模型 |
+| --- | --- | --- |
+| 居民 | 附件1的12项信息 | 附件1的GNB模型 |
+| 管理员 | 原28项模型输入，加原有4项急症问题 | 原LR模型 |
 
-## 一、在 ADP 发布工作流
+页面从ADP返回的 `form_fields` 生成表单，保留每个选项原有编码，不在前端预测或给未采集的医疗数据补默认值。登录、档案操作、报告下载、追问及退出功能继续保留。
 
-1. 打开你的 ADP 应用，确认使用“单工作流模式”，绑定已经调试成功的 CMM 工作流。
-2. 保存最新配置，包括你刚替换的请求解析代码、迁入后的知识库和标签配置。
-3. 启用工作流并发布应用。控制台调试成功后，仍需发布，外部 API 才能调用对应版本。
-4. 在已发布应用的“应用发布 → 服务状态”或应用列表中的“调用”入口打开调用信息，复制该应用的 AppKey。
+## 更新已经部署的应用
 
-此版本只需要配置 **ADP 应用自己的 AppKey**。配置项名为 `ADP_APP_KEY`。它与登录结果中的 session_token、本次表单的 record_ticket 是不同的值。
+1. 先在ADP导入上述双角色工作流，将应用绑定到新版本并发布。
+2. 解压本代码包，打开你现有的GitHub仓库。
+3. 用本包中的 **`streamlit_app.py` 覆盖仓库中的同名文件**，提交到该Streamlit应用实际部署的分支。
+4. 如果仓库中缺少 `adp_client.py`、`requirements.txt`，也把本包中的这两个文件一起上传到入口脚本所在目录。
+5. 本包的 `adp_client.py` 和 `requirements.txt` 与此前提供的 `CMM_Streamlit_ADP` 版本一致。已有这两个文件的情况下，主要替换项只有 `streamlit_app.py`。
+6. 回到Streamlit页面，等待代码更新后，点击“退出当前档案”，重新登录并获取新表单。入口文件路径仍然是 `streamlit_app.py`；若原来部署在仓库子目录，覆盖该子目录中的文件。
 
-官方接口：[ADP 新版 HTTP SSE 接口](https://cloud.tencent.com/document/product/1759/129202)。本程序使用 `https://wss.lke.cloud.tencent.com/adp/v2/chat`，支持 text.delta、text.replace、message.done 和 response.completed。
+Community Cloud会同步部署分支中已提交的代码变化：[Streamlit官方更新说明](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/edit-your-app)。
 
-## 二、先在 Windows 本地运行
+上传GitHub的是解压后的源码文件，不能只上传ZIP作为应用入口。本代码包可以单独用于Streamlit，不要把ADP工作流ZIP上传为Python入口。
 
-1. 解压 `CMM_Streamlit_ADP.zip`。进入解压后的目录，确认能直接看到 `streamlit_app.py`、`adp_client.py`、`requirements.txt` 和 `start_local.bat`。
-2. 双击 `start_local.bat`。首次运行会创建 `.streamlit/secrets.toml`，并通过记事本打开它。
-3. 将文件中的占位文字替换为 ADP 的真实 AppKey，保留双引号：
+## AppKey配置
 
-   ```toml
-   ADP_APP_KEY = "这里填你已发布ADP应用的真实AppKey"
-   ```
+仍使用原来的配置项：
 
-4. 在记事本中保存并关闭，再次双击 `start_local.bat`。脚本会在当前目录创建 `.venv` 虚拟环境、安装依赖并启动 Streamlit。
-5. 在浏览器打开终端显示的 Local URL，通常是 `http://localhost:8501`。本地测试期间保持启动窗口运行。
-
-本机需要安装 Python，推荐 Python 3.12。如果启动脚本提示找不到 python，请从 [Python 官网](https://www.python.org/downloads/)安装并将 Python 加入 PATH，再重新打开终端。
-
-如果你使用本次交付在当前电脑中已保存的源码目录，也可以在 PowerShell 手动执行：
-
-```powershell
-cd "C:\Users\jmm20\Documents\Codex\2026-11-02\w\outputs\CMM_Streamlit_ADP"
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```toml
+ADP_APP_KEY = "你的已发布ADP应用AppKey"
 ```
 
-然后在这个目录的 `.streamlit` 文件夹内创建 `secrets.toml`，填写上述配置，执行：
+如果仍是同一个ADP应用，无需因为替换工作流而修改AppKey；如果换了应用，更新Streamlit应用设置中的Secrets。
+
+本地运行时在 `.streamlit/secrets.toml` 中填写。真实 `secrets.toml` 不上传GitHub，云端在应用Secrets中设置：[Streamlit官方密钥说明](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)。包内只有不含真实密钥的 `secrets.toml.example`。
+
+## 页面同步的变化
+
+- 居民显示12项表单；管理员保留原有完整表单。身份取自服务端回执，前端不自行授权身份或选择预测接口。
+- 结果展示按实际模型区分GNB和LR，GNB不再被描述成未来发病风险。
+- GNB结果优先读取 `probability_percent` 和 `screen_positive`；同时兼容配套工作流提供的通用展示字段。分组取自后端，不在前端重新根据阈值判断。
+- 追问时保留原始居民数据，并附上GNB问卷选项含义，避免将“性别1=男”等编码按原LR规则解读。
+- 服务端返回 `role_unavailable` 时停止本次提交，返回档案操作核对，不使用同一个提交凭证重复发送。
+- 网络中断后保留“核对提交状态”提示，不自动重试保存操作。
+- 页面离开筛查或报告步骤时清空对应显示区域，防止旧表单或旧报告残留。
+- 报告下载文件名区分GNB与LR。
+
+## 验收顺序
+
+1. 选择居民登录，开始新的筛查，应显示12项信息。
+2. 完整填写并提交，应显示GNB结果和报告；检查模型结果和报告归档提示。
+3. 返回档案操作，查看历次记录和完整记录。
+4. 退出当前档案，使用管理员入口重新登录，按原方式选择居民并开始筛查；应显示原有28项模型输入及4项急症问题，结果来自LR。
+5. 测试报告下载、追问和退出后重新登录。
+
+如果居民仍显示旧表单，页面会提示检查ADP工作流绑定和发布版本。前端不会把旧表单的数据静默转换成12项，也不会用GNB替代管理员LR。
+
+如果出现 `role_unavailable`，检查档案服务 `/save` 的成功回执是否返回 `role`。如果出现 `save_failed`，检查档案服务是否能保存12项数据。这属于配套工作流依赖的云端接口兼容性，不能通过前端补造血压或化验值解决。
+
+## 本地启动
+
+双击 `start_local.bat`。首次会创建密钥配置文件，填写并保存AppKey后再次启动。
+
+或在本目录执行：
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
+python -m pip install -r requirements.txt
+python -m streamlit run streamlit_app.py
 ```
 
-也支持通过环境变量 `ADP_APP_KEY` 配置密钥。本地 TOML 文件存在时，程序优先读取该文件里的值。
+## 验证范围
 
-## 三、在网页中完成一次联调
-
-1. 选择居民身份，填写测试手机号，点击“提交”。
-2. 在档案操作中选择“开始新的筛查”，点击“提交”。
-3. 页面将显示档案服务返回的筛查表单。填写后点击“提交筛查并生成报告”。提交会调用原档案保存接口，因此使用专用测试档案验证虚构样例。
-4. 检查页面显示的模型概率、风险分层和报告正文。模型结果、报告均归档成功时，会显示对应提示。
-5. 点击“下载本次报告”，确认能下载 Markdown 报告；在下方输入框测试报告追问。
-6. 点击“返回档案操作”，选择“查看历次记录”，检查本次记录；“查看完整记录”使用服务端返回的记录编号。
-7. 切换居民时点击侧栏“退出当前档案”，清除当前会话资料后重新登录。
-
-筛查异常或网络中断后，通过“返回档案操作”核对历次记录，再获取新的筛查表单。程序不会自动重发写入请求。浏览器刷新可能丢失当前 Streamlit 会话，需要重新登录，已保存的记录仍由原档案服务保管。
-
-## 四、部署到 Streamlit Community Cloud
-
-### 1. 准备 GitHub 仓库
-
-1. 登录 [GitHub](https://github.com/)，创建名为 `cmm-streamlit-adp` 的仓库，建议选择 Private，用于受限测试。
-2. 将本目录中这些内容上传到仓库根目录，并提交到 `main` 分支：
-
-   ```text
-   streamlit_app.py
-   adp_client.py
-   requirements.txt
-   README.md
-   .gitignore
-   secrets.toml.example
-   .streamlit/config.toml
-   ```
-
-3. 本地生成的 `.venv` 和 `.streamlit/secrets.toml` 不上传。后者含真实密钥，云端使用下一步的 Secrets 设置。示例文件 `secrets.toml.example` 只有占位文字，可以上传。
-
-如果通过网页上传，注意选择的是解压目录中的文件，而不是 ZIP 本身。若将源码整体放在仓库的子文件夹中，部署时入口路径也要相应改为 `子文件夹名/streamlit_app.py`。
-
-### 2. 创建云端应用
-
-1. 打开 [Streamlit Community Cloud](https://share.streamlit.io/)，用 GitHub 账号登录并授权访问刚创建的仓库。
-2. 点击右上角 **Create app**，选择部署已有应用。
-3. 填写仓库、分支和入口文件：
-
-   | 配置项 | 内容 |
-   | --- | --- |
-   | Repository | 你的 GitHub 用户名 / cmm-streamlit-adp |
-   | Branch | main |
-   | Main file path | streamlit_app.py |
-
-4. 打开 **Advanced settings**，Python 版本选择 **3.12**。
-5. 在 **Secrets** 中填写：
-
-   ```toml
-   ADP_APP_KEY = "这里填你已发布ADP应用的真实AppKey"
-   ```
-
-6. 保存配置并点击 **Deploy**。部署完成后，打开分配给你的 `*.streamlit.app` 地址。
-
-部署步骤依据：[Streamlit 官方部署说明](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)。密钥设置依据：[Secrets 管理](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)。
-
-### 3. 设置测试访问范围
-
-在云端应用的 Settings → Sharing 中，将 Who can view this app 设置为 **Only specific people can view this app**，按页面提示邀请测试人员。访问范围以当前平台支持为准：[官方分享设置](https://docs.streamlit.io/deploy/streamlit-community-cloud/share-your-app)。
-
-本程序沿用原档案服务“手机号进入居民档案、接入码进入管理员入口”的验证逻辑。当前适合受限联调；面向居民正式开放前，需要为档案访问补充可靠的身份校验。Streamlit 会话隔离不替代后端的身份验证。
-
-## 五、常见故障
-
-| 页面现象 | 检查位置 |
-| --- | --- |
-| 提示配置 ADP_APP_KEY | 本地检查 `.streamlit/secrets.toml`；云端检查应用 Secrets，确认保存了真实值 |
-| HTTP 401/403 | 检查 AppKey 是否属于当前应用，以及发布状态与 API 调用权限 |
-| 未收到当前请求的工作流结果 | 检查应用是否为单工作流模式、绑定本工作流并发布了最新版本 |
-| ADP 控制台能调试，网页失败 | 检查已发布版本、AppKey，并检查云端日志；本程序对接的是已发布 API |
-| 提示字段类型尚未适配 | 档案服务返回了新控件类型，需要据其字段定义补充 `render_field` |
-| 报告已生成但归档未确认 | 查看原 `/result` 接口和 ADP 归档节点响应；不要只根据报告正文判断保存成功 |
-| 云端请求中断或超时 | 检查部署环境到 ADP API 的网络连通性、ADP 平台状态；提交后先核对历史记录 |
-
-## 六、此次验证范围
-
-完成本地八组自动检查，覆盖：ADP v2 请求结构、SSE 分段与多行事件、文本替换、完整响应、即时事件去重、过滤用户回显与思考消息、错误与网络中断处理，以及网页上的登录、32 项表单提交、报告、追问、历史记录和退出隔离。
-
-这些检查使用模拟 ADP 响应，没有使用你的真实 AppKey 调用线上应用。截图已证明你在 ADP 控制台的预测、报告及归档链路成功；首次本地和云端 API 联调仍需按本文步骤完成。报告内容和指南引用分组需要另行核对，不以页面能显示报告作为医学内容已验证的依据。
+本次通过15项本地检查，使用模拟ADP响应和Streamlit AppTest覆盖居民、管理员两条页面路径、字段编码、结果展示、追问、历史记录、退出隔离及异常提交状态，并核对现有ADP客户端兼容性。没有使用真实AppKey调用云端，也未直接修改GitHub仓库或已部署应用。
