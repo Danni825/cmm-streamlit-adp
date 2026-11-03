@@ -44,7 +44,8 @@ def schema_error(schema, role):
     if len(set(names)) != len(names):
         return '筛查表单存在重复字段，请检查ADP返回的表单。'
     if role == 'resident' and (len(names) != 12 or set(names) != RESIDENT_FIELDS):
-        return '当前居民表单不是12项版本。请在ADP绑定并发布居民GNB12、管理员LR28工作流，再重新进入档案。'
+        return ('居民表单与12项定义不一致，实际收到{}项。请查看下方连接诊断信息，'
+                '核对工作流版本和身份传递；本提示不能单独证明工作流没有替换。').format(len(names))
     if role == 'admin' and not ADMIN_MODEL_FIELDS.issubset(names):
         return '当前管理员表单缺少原LR模型输入，请检查ADP是否绑定了正确的双角色工作流。'
     return ''
@@ -150,7 +151,7 @@ if st.sidebar.button('退出当前档案'):
     st.rerun()
 if 'cmm_user_id' not in st.session_state:
     st.session_state.update(cmm_user_id=uuid.uuid4().hex,cmm_stage='init',
-                            cmm_revision=0,cmm_session='',cmm_result={},cmm_role='')
+                            cmm_revision=0,cmm_session='',cmm_result={},cmm_role='',cmm_identity_context='')
 stage_labels={'init':'准备登录','login':'登录','action':'档案操作','screen':'填写筛查表单',
               'report':'查看报告','finished':'本次处理结束','uncertain':'核对提交状态'}
 st.sidebar.caption('当前步骤：'+stage_labels.get(st.session_state.cmm_stage,''))
@@ -160,6 +161,8 @@ if verified_role:
 
 
 def invoke(action,**payload):
+    if action in ('action', 'screen') and st.session_state.get('cmm_identity_context'):
+        payload['identity_context'] = st.session_state.cmm_identity_context
     try:
         with st.spinner('正在生成报告，请稍候…' if action=='screen' else '正在处理，请稍候…'):
             return call_workflow(APP_KEY,st.session_state.cmm_user_id,action,
@@ -188,6 +191,7 @@ def apply_result(result):
         st.session_state.cmm_schema=data
         st.session_state.cmm_revision+=1
     elif status=='login_ok':
+        st.session_state.cmm_identity_context = data.get('identity_context') or ''
         st.session_state.cmm_stage='action'
         st.session_state.cmm_menu=data
         st.session_state.cmm_schema=data
@@ -196,7 +200,15 @@ def apply_result(result):
         error = schema_error(data, st.session_state.get('cmm_role', ''))
         if error:
             st.session_state.cmm_stage = 'finished'
-            st.session_state.cmm_result = dict(result, ok=False, status='schema_mismatch', message=error)
+            received_fields = data.get('form_fields') or []
+            safe_names = [f.get('key') or f.get('name') for f in received_fields if isinstance(f, dict)]
+            # Diagnose layout and version only; never show tokens or resident values.
+            diagnostic = {'workflow_revision': data.get('workflow_revision') or '响应未标记版本',
+                          'confirmed_role': st.session_state.get('cmm_role', '') or '未返回',
+                          'response_role': normalize_role(data.get('role')) or '未返回',
+                          'field_count': len(received_fields), 'field_keys': safe_names}
+            st.session_state.cmm_result = dict(result, ok=False, status='schema_mismatch', message=error,
+                                               data={'form_diagnostics': diagnostic})
             return
         st.session_state.cmm_stage='screen'
         st.session_state.cmm_schema=data
@@ -239,6 +251,9 @@ if result.get('message') and result.get('status') not in ('report_ready','chat_a
         message_area.markdown(result['message'])
     else:
         message_area.warning(result['message'])
+if result.get('status') == 'schema_mismatch':
+    with st.expander('连接诊断信息'):
+        st.json(result.get('data', {}).get('form_diagnostics', {}))
 
 
 def render_field(field, prefix, index):

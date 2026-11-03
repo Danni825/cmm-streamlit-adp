@@ -160,7 +160,7 @@ def call_workflow(app_key, user_id, action, *, on_event=None, timeout=300, **pay
     # Each call gets a fresh ADP conversation. Business state is carried by the
     # workflow's session_token, record_ticket, patient_context and screening_report.
     collector = ResponseCollector(request_id,on_event)
-    secrets = [app_key, payload.get('session_token'), payload.get('record_ticket')]
+    secrets = [app_key, payload.get('session_token'), payload.get('record_ticket'), payload.get('identity_context')]
     form = payload.get('form_data') or {}
     if isinstance(form,dict):
         secrets.extend([form.get('access_code'),form.get('phone')])
