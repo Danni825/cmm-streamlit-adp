@@ -1,396 +1,486 @@
-"""Resident GNB12 / administrator LR28 frontend for the paired ADP workflow.
-
-Run: python -m streamlit run streamlit_app.py
-"""
-import math
+# -*- coding: utf-8 -*-
+"""心有灵析：居民与医务人员协同健康服务。Internal role/action values retain API compatibility."""
+import html
 import os
+import re
 import uuid
+from pathlib import Path
+
 import streamlit as st
 from adp_client import ADPError, call_workflow
+from ui_helpers import (ACTION_LABELS, RESIDENT_FIELDS, STAFF_FIELDS, STATUS_LABELS,
+                        answer_rows, display_copy, format_datetime, history_records,
+                        model_is_resident, normalize_role, record_detail)
 
-st.set_page_config(page_title='CMM 健康档案', page_icon='📋', layout='centered')
-st.title('CMM 健康档案')
-st.caption('居民档案 · 风险辅助筛查 · 报告查询')
-
-
-RESIDENT_FIELDS = frozenset((
-    'age', 'gender', 'height', 'weight', 'smoking', 'diabetes',
-    'htn', 'hld', 'drinking', 'exercise', 'sleep', 'chestpain',
-))
-ADMIN_MODEL_FIELDS = frozenset((
-    'age', 'gender', 'temperature', 'pulse', 'systolic', 'diastolic',
-    'left_naked_eye', 'right_naked_eye', 'heart_rate', 'hear', 'exercise',
-    'heart_rhythm', 'smoke', 'HGB', 'PLT', 'Creatinine', 'Urea', 'TC',
-    'LDL_C', 'HDL_C', 'hypertension_final', 'diabetes_final',
-    'dyslipidemia_final', 'height_cm', 'waist_cm', 'weight_kg',
-    'glucose_mmolL', 'triglycerides_mmolL',
-))
+st.set_page_config(page_title='心有灵析 · 心脑血管健康管理', page_icon='🌿', layout='wide', initial_sidebar_state='collapsed')
+st.markdown('<style>'+Path(__file__).with_name('styles.css').read_text(encoding='utf-8')+'</style>', unsafe_allow_html=True)
 
 
-def normalize_role(value):
-    text = str(value or '').strip().lower()
-    role = {'居民': 'resident', '管理员': 'admin', 'administrator': 'admin'}.get(text, text)
-    return role if role in ('resident', 'admin') else ''
+def setting(name, default=''):
+    try:
+        return str(st.secrets.get(name, '') or os.environ.get(name, default))
+    except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
+        return os.environ.get(name, default)
+
+
+def reset():
+    for key in list(st.session_state):
+        if key.startswith(('cmm_', 'cmmform:')):
+            del st.session_state[key]
+
+
+if st.session_state.get('cmm_ui_version') != '3':
+    reset()
+if 'cmm_user_id' not in st.session_state:
+    st.session_state.update(cmm_user_id=uuid.uuid4().hex, cmm_stage='init', cmm_revision=0,
+                            cmm_session='', cmm_identity_context='', cmm_role='', cmm_result={},
+                            cmm_patient_id='', cmm_staff_phone='', cmm_menu={}, cmm_schema={})
+st.session_state.cmm_ui_version = '3'
+
+st.markdown('<div class="brand"><div class="brand-mark">析</div><div><div class="brand-name">心有灵析</div><div class="brand-sub">心脑血管健康管理 · 居民与医务人员协同服务</div></div></div>', unsafe_allow_html=True)
+
+APP_KEY = setting('ADP_APP_KEY').strip()
+if not APP_KEY or '填写' in APP_KEY:
+    st.info('服务尚未连接，请联系平台维护人员完成配置。')
+    st.stop()
+
+
+def heading(title, description=''):
+    st.markdown('<div class="section-head"><h2>'+html.escape(title)+'</h2><p>'+html.escape(description)+'</p></div>', unsafe_allow_html=True)
+
+
+def home():
+    for key in ('cmm_report', 'cmm_context', 'cmm_chat', 'cmm_receipt', 'cmm_model', 'cmm_detail'):
+        st.session_state.pop(key, None)
+    st.session_state.cmm_result = {}
+    st.session_state.cmm_stage = 'action' if st.session_state.get('cmm_session') and st.session_state.get('cmm_role') else 'login'
 
 
 def schema_error(schema, role):
-    """Check the returned form, without inventing fields or changing its encodings."""
     fields = schema.get('form_fields')
     if not isinstance(fields, list) or not fields:
-        return '没有收到筛查表单，请返回档案操作重新获取。'
+        return '没有收到健康评估表单，请返回重新获取。'
     names = [f.get('key') or f.get('name') for f in fields if isinstance(f, dict)]
-    if len(names) != len(fields) or any(not isinstance(name, str) or not name for name in names):
-        return '筛查表单字段格式不完整，请检查ADP返回的表单。'
-    if len(set(names)) != len(names):
-        return '筛查表单存在重复字段，请检查ADP返回的表单。'
+    if len(names) != len(fields) or any(not isinstance(k, str) or not k for k in names) or len(set(names)) != len(names):
+        return '健康评估表单暂时无法使用，请返回重新获取或联系服务人员。'
     if role == 'resident' and (len(names) != 12 or set(names) != RESIDENT_FIELDS):
-        return ('居民表单与12项定义不一致，实际收到{}项。请查看下方连接诊断信息，'
-                '核对工作流版本和身份传递；本提示不能单独证明工作流没有替换。').format(len(names))
-    if role == 'admin' and not ADMIN_MODEL_FIELDS.issubset(names):
-        return '当前管理员表单缺少原LR模型输入，请检查ADP是否绑定了正确的双角色工作流。'
+        return '当前居民表单与服务配置不一致，请返回重新获取或联系服务人员。'
+    if role == 'admin' and not STAFF_FIELDS.issubset(names):
+        return '当前医务人员表单不完整，请返回重新获取或联系平台维护人员。'
     return ''
 
 
-def is_gnb(model):
-    return (str(model.get('model') or '').upper() == 'GNB'
-            or str(model.get('model_type') or '').lower() in ('gaussiannb', 'gnb')
-            or model.get('schema_version') == 'CVD_GNB12_INPUT_V1')
-
-
-def finite_number(value):
-    if value is None or isinstance(value, bool):
-        return None
+def invoke(action, **payload):
+    if action in ('action', 'screen') and st.session_state.get('cmm_identity_context'):
+        payload['identity_context'] = st.session_state.cmm_identity_context
     try:
-        number = float(value)
-    except (ValueError, TypeError):
-        return None
-    return number if math.isfinite(number) else None
+        text = '正在整理本次健康报告，请稍候…' if action == 'screen' else '正在读取，请稍候…'
+        with st.spinner(text):
+            return call_workflow(APP_KEY, st.session_state.cmm_user_id, action,
+                                 on_event=lambda event: st.error(display_copy(event.get('message'))), **payload)
+    except ADPError as exc:
+        # Do not expose platform URLs or secret configuration in the resident's error notice.
+        message = re.sub(r'https?://\S+', '服务接口', str(exc))
+        if 'ADP 错误' in message:
+            message = '本次服务未完成，请稍后重试。若刚提交评估，请先查看历史记录确认保存状态。'
+        return {'ok': False, 'action': action, 'status': 'connection_error', 'message': message, 'data': {}}
 
 
-def model_display(model):
-    """Display server results; never recompute probabilities or threshold decisions."""
-    gnb = is_gnb(model)
-    percent = finite_number(model.get('probability_percent') if gnb else model.get('risk_percent'))
-    if percent is None:
-        probability = finite_number(model.get('probability') if gnb else model.get('risk_probability'))
-        if probability is not None:
-            percent = probability * 100  # Unit conversion for display only.
-    if percent is None and gnb:
-        percent = finite_number(model.get('risk_percent'))
-    positive = model.get('screen_positive')
-    if gnb and isinstance(positive, bool):
-        level = '高风险' if positive else '低风险'
+def apply_result(result):
+    st.session_state.cmm_result = result
+    data = result.get('data') or {}
+    status = result.get('status', '')
+    if not result.get('ok'):
+        if result.get('action') == 'screen' and status == 'connection_error':
+            st.session_state.cmm_stage = 'uncertain'
+        elif st.session_state.cmm_stage == 'init':
+            st.session_state.cmm_stage = 'login'
+        elif status in ('validation_failed','not_applicable','model_failed','save_failed','role_unavailable','update_required'):
+            st.session_state.cmm_stage = 'finished'
+        return
+    role = normalize_role(data.get('role'))
+    if role:
+        st.session_state.cmm_role = role
+    if data.get('session_token'):
+        st.session_state.cmm_session = data['session_token']
+    if data.get('patient_id'):
+        st.session_state.cmm_patient_id = data['patient_id']
+    if status == 'login_form':
+        st.session_state.cmm_stage = 'login'
+        st.session_state.cmm_schema = data
+    elif status == 'login_ok':
+        st.session_state.cmm_identity_context = data.get('identity_context') or ''
+        st.session_state.cmm_menu = data
+        st.session_state.cmm_schema = data
+        st.session_state.cmm_stage = 'action'
+    elif status == 'screen_form':
+        error = schema_error(data, st.session_state.cmm_role)
+        if error:
+            st.session_state.cmm_stage = 'finished'
+            st.session_state.cmm_result = dict(result, ok=False, status='schema_mismatch', message=error)
+            return
+        st.session_state.cmm_stage = 'screen'
+        st.session_state.cmm_schema = data
+        st.session_state.cmm_revision += 1
+        for key in ('cmm_report','cmm_context','cmm_chat','cmm_receipt','cmm_model'):
+            st.session_state.pop(key, None)
+    elif status == 'archive_result':
+        if data.get('fields'):
+            st.session_state.cmm_menu.update(fields=data['fields'])
+        command = st.session_state.get('cmm_last_command', '')
+        if command == '查看历次记录' or data.get('view_type') == 'history':
+            st.session_state.cmm_stage = 'history'
+            st.session_state.cmm_history = history_records(data, result.get('message', ''))
+            st.session_state.cmm_history_meta = data
+        elif command == '查看完整记录' or data.get('view_type') == 'record':
+            st.session_state.cmm_stage = 'detail'
+            st.session_state.cmm_detail = record_detail(data, result.get('message',''), st.session_state.get('cmm_open_record',''))
+        elif command == '查看居民列表':
+            st.session_state.cmm_stage = 'patients'
+            st.session_state.cmm_patients = data
+        elif command in ('退出档案','退出管理','退出'):
+            reset()
+        else:
+            st.session_state.cmm_stage = 'action'
+    elif status == 'report_ready':
+        st.session_state.cmm_stage = 'report'
+        st.session_state.cmm_report = data.get('report') or result.get('message','')
+        st.session_state.cmm_context = data.get('patient_context') or {}
+        st.session_state.cmm_receipt = data
+        st.session_state.cmm_model = data.get('model_result') or {}
+        st.session_state.cmm_chat = []
+    elif status == 'emergency' and result.get('action') == 'screen':
+        st.session_state.cmm_stage = 'finished'
+
+
+def do_action(command, **values):
+    form = dict(values, action=command)
+    if st.session_state.cmm_role == 'admin':
+        phone = str(form.get('phone') or st.session_state.get('cmm_staff_phone') or '').strip()
+        if command not in ('查看居民列表','退出档案','退出管理','退出') and not re.fullmatch(r'1\d{10}', phone):
+            st.warning('请先填写要服务的居民11位手机号。')
+            return False
+        if phone:
+            form['phone'] = phone
+    st.session_state.cmm_last_command = command
+    if command == '查看完整记录':
+        st.session_state.cmm_open_record = str(form.get('record_id') or '')
+    apply_result(invoke('action', session_token=st.session_state.cmm_session, form_data=form))
+    st.rerun()
+
+
+def render_field(field, prefix, index):
+    name = field.get('key') or field.get('name')
+    if not name:
+        st.error('表单项目暂时无法读取，请联系服务人员。')
+        st.stop()
+    label = display_copy(field.get('label') or name)
+    required = field.get('required') is True
+    initial = field.get('initial_value', field.get('default_value',''))
+    key = prefix+':'+str(index)+':'+name
+    kind = field.get('type','text')
+    if kind == 'hidden':
+        return name, initial if initial is not None else '', required, label
+    shown = label+(' *' if required else '')
+    if kind == 'single_choice':
+        pairs = [(str(o.get('label',o.get('value',''))),o.get('value','')) if isinstance(o,dict) else (str(o),o) for o in field.get('options') or []]
+        if not pairs or pairs[0][1] != '':
+            pairs.insert(0,('请选择',''))
+        options = [p[1] for p in pairs]
+        labels = {str(v):display_copy(ACTION_LABELS.get(v, k)) for k,v in pairs}
+        initial_index = next((i for i, option in enumerate(options) if str(option)==str(initial)), 0)
+        value = st.selectbox(shown, options, index=initial_index, format_func=lambda v: labels.get(str(v),display_copy(v)), key=key)
+    elif kind in ('text','number','password','textarea'):
+        text = '' if initial is None else str(initial)
+        if kind == 'textarea':
+            value = st.text_area(shown, value=text, key=key)
+        else:
+            value = st.text_input(shown, value=text, placeholder=display_copy(field.get('placeholder')) or None,
+                                  type='password' if kind=='password' or name=='access_code' else 'default', key=key)
     else:
-        level = {'LOW': '低风险', 'HIGH': '高风险'}.get(str(model.get('risk_level') or '').upper(), '未返回')
-    return {
-        'gnb': gnb,
-        'probability_label': '模型输出概率' if gnb else '模型高风险类别概率',
-        'probability': ('{:.2f}%'.format(percent) if percent is not None else '未返回'),
-        'level_label': '本次评估分组' if gnb else '模型风险分层',
-        'level': level,
-    }
+        st.error('这项信息暂时无法填写，请联系服务人员。')
+        st.stop()
+    return name, value, required, label
+
+
+def render_login():
+    left, right = st.columns([1,1], gap='large')
+    with left:
+        st.markdown('<div class="eyebrow">让健康管理有迹可循</div><div class="intro-title">每一次了解，<br>都是持续守护的开始。</div><div class="intro-text">从居家填写到专业服务，连接您的健康信息、评估报告与日常关怀。</div><div class="service-point"><b>在家，了解自己的健康重点</b><span>填写日常健康信息，获得清楚的评估说明。</span></div><div class="service-point"><b>在社区，让服务接得上</b><span>医务人员结合资料开展健康管理，查阅历次记录。</span></div>', unsafe_allow_html=True)
+    with right:
+        heading('欢迎使用心有灵析', '请选择服务身份后进入。')
+        role = st.radio('使用身份', ['居民','管理员'], horizontal=True,
+                        format_func=lambda v: '医务人员' if v=='管理员' else v, key='cmm_login_role')
+        with st.form('cmmform:login'):
+            if role == '居民':
+                phone = st.text_input('居民手机号', placeholder='请输入11位手机号', max_chars=11)
+                code = ''
+                st.caption('手机号用于查找本人健康档案。请确认填写正确。')
+            else:
+                phone = ''
+                code = st.text_input('医务人员接入码', type='password', placeholder='请输入所在机构提供的接入码')
+                st.caption('进入后可按居民手机号查阅资料、填写评估及维护记录。')
+            submitted = st.form_submit_button('进入健康服务', type='primary', width='stretch')
+        if submitted:
+            if role == '居民' and not re.fullmatch(r'1\d{10}', phone.strip()):
+                st.warning('请填写正确的11位居民手机号。')
+            elif role == '管理员' and not code.strip():
+                st.warning('请填写医务人员接入码。')
+            else:
+                # The legacy service authenticates this original value; display names are separate.
+                apply_result(invoke('login', form_data={'role':role,'phone':phone.strip(),'access_code':code.strip()}))
+                st.rerun()
+
+
+def render_action():
+    staff = st.session_state.cmm_role == 'admin'
+    heading('居民健康服务' if staff else '我的健康服务',
+            '选择居民后开展健康评估、报告查询和档案维护。' if staff else '把每次评估与报告留在这里，方便后续查看和健康沟通。')
+    if staff:
+        st.text_input('当前服务居民手机号', placeholder='请输入11位居民手机号', max_chars=11, key='cmm_staff_phone')
+    columns = st.columns(3)
+    for column, label, command, intro in zip(columns,
+            ['开始健康评估','查看历史报告','继续上次填写'],
+            ['开始新的筛查','查看历次记录','接着上次资料修改'],
+            ['填写本次健康信息','查看已保存的评估与报告','调取最近一次填写信息']):
+        with column:
+            with st.container(border=True):
+                st.markdown('**'+label+'**')
+                st.caption(intro)
+                if st.button('进入', key='cmm_quick_'+command, type='primary' if command=='开始新的筛查' else 'secondary', width='stretch'):
+                    do_action(command)
+    if staff and st.button('查看居民档案', width='stretch'):
+        do_action('查看居民列表')
+    with st.expander('按编号查询与档案操作'):
+        fields = [f for f in st.session_state.cmm_menu.get('fields') or [] if isinstance(f,dict)]
+        if not fields:
+            fields = [{'key':'record_id','label':'记录编号','type':'text'}]
+        with st.form('cmmform:archive:'+str(st.session_state.cmm_revision)):
+            values = {}
+            for index, field in enumerate(fields):
+                name = field.get('key') or field.get('name')
+                if name in ('phone','resident_phone','patient_phone'):
+                    continue
+                name,value,_,_ = render_field(field, 'cmmform:archive', index)
+                values[name] = value
+            submitted = st.form_submit_button('执行所选操作', width='stretch')
+        if submitted:
+            command = str(values.pop('action','查看完整记录') or '')
+            if not command or command == '请选择':
+                st.warning('请先选择操作。')
+            elif command == '查看完整记录' and not str(values.get('record_id') or '').strip():
+                st.warning('请填写记录编号，或在历史报告中直接选择记录。')
+            else:
+                do_action(command, **values)
+
+
+def render_screen():
+    schema = st.session_state.cmm_schema
+    staff = st.session_state.cmm_role == 'admin'
+    heading('心脑血管健康评估', '请结合本次体检资料填写，留意各项单位。' if staff else '请按实际情况填写，带 * 的项目为必填项。')
+    st.markdown('<div class="notice">填写内容将与本次健康报告一起保存，便于后续查阅。评估用于健康管理参考，不能替代医务人员诊断。</div>', unsafe_allow_html=True)
+    prefix = 'cmmform:screen:'+str(st.session_state.cmm_revision)
+    with st.form(prefix):
+        values, missing = {}, []
+        fields = schema.get('form_fields') or []
+        for start in range(0, len(fields), 2):
+            columns = st.columns(2)
+            for offset, field in enumerate(fields[start:start+2]):
+                with columns[offset]:
+                    name,value,required,label = render_field(field, prefix, start+offset)
+                values[name] = value
+                if required and (value is None or value==''):
+                    missing.append(label)
+        submitted = st.form_submit_button('生成健康报告', type='primary', width='stretch')
+    if submitted:
+        if missing:
+            st.warning('请填写：'+'、'.join(missing))
+        elif not schema.get('record_ticket'):
+            st.error('本次表单已失效，请返回重新开始评估。')
+        else:
+            apply_result(invoke('screen', form_data=values, session_token=st.session_state.cmm_session, record_ticket=schema['record_ticket']))
+            st.rerun()
+
+
+def render_history():
+    heading('历史评估与报告', '选择一条记录查看本次填写信息与已保存的完整报告。时间均以北京时间显示。')
+    records = st.session_state.get('cmm_history', [])
+    meta = st.session_state.get('cmm_history_meta') or {}
+    if st.button('刷新记录', width='content'):
+        do_action('查看历次记录')
+    if meta.get('legacy_available') is False or '历史服务暂时不可用' in str(meta.get('display_text','')):
+        st.warning('部分较早记录暂时无法读取，当前可用记录仍可查看。请稍后刷新。')
+    if not records:
+        st.info('暂未找到可查看的评估记录。完成并保存健康评估后，可在这里查看。')
+        return
+    st.caption('当前显示 '+str(len(records))+' 条记录。')
+    for row in records:
+        record_id = row['record_id']
+        state = row.get('status') or ''
+        status = STATUS_LABELS.get(state, '报告已保存' if row.get('report_archived') is True else '可查看记录')
+        badge = 'badge-void' if state=='void' else ('badge-pending' if state in ('submitted','model_ready') else '')
+        kind = '居家健康评估' if record_id.startswith('GNB12_') else '机构健康评估'
+        with st.container(border=True, key='record_'+record_id):
+            st.markdown('<div class="record-meta"><div class="record-date">'+html.escape(format_datetime(row.get('submitted_at')))+'</div><span class="badge '+badge+'">'+html.escape(status)+'</span></div><div class="record-kind">'+kind+'</div><div class="record-id">记录编号：'+html.escape(record_id)+'</div>', unsafe_allow_html=True)
+            if st.button('查看报告' if row.get('report_archived') is True else '查看详情', key='cmm_open_'+record_id, width='stretch'):
+                do_action('查看完整记录', record_id=record_id)
+    if meta.get('history_truncated'):
+        st.caption('当前为最近100条居家记录。更早记录请使用已知编号查询。')
+
+
+def show_record(record, current=False):
+    heading('本次健康报告' if current else '健康记录详情', format_datetime(record.get('submitted_at'))+' · 北京时间')
+    if record.get('status') == 'void':
+        st.warning('这条记录已作废，请结合后续有效记录开展健康管理。')
+    if record.get('record_id'):
+        st.caption('记录编号：'+str(record['record_id']))
+    report = str(record.get('report') or '').strip()
+    report_tab, answers_tab = st.tabs(['健康报告', '本次填写信息'])
+    with report_tab:
+        if report:
+            if current:
+                if record.get('report_archived') is True:
+                    st.success('报告已保存，可在历史评估与报告中再次查看。')
+                else:
+                    st.warning('报告已生成，保存状态尚未确认。请到历史记录核对后再开始新的评估。')
+            st.markdown(display_copy(report))
+            st.caption('本次评估依据填写信息提供健康管理参考，不代表疾病诊断或未来发病概率。')
+            st.download_button('下载健康报告', display_copy(report), file_name='心有灵析_健康报告.md', mime='text/markdown', key='cmm_download_'+str(record.get('record_id') or 'current'))
+        else:
+            st.info('这条记录的资料已保存，完整报告尚未归档。可以在“本次填写信息”中查看已保存的内容。')
+    with answers_tab:
+        rows = answer_rows(record)
+        if rows:
+            st.dataframe(rows, hide_index=True, width='stretch')
+        else:
+            st.info('这条既往记录没有单独返回填写明细，请查阅健康报告中的资料摘要。')
+    notes = record.get('notes') or []
+    if notes:
+        with st.expander('记录维护说明'):
+            for note in notes:
+                if isinstance(note,dict):
+                    st.caption(format_datetime(note.get('at')))
+                    st.write(display_copy(note.get('text')))
 
 
 def context_for_chat():
-    context = st.session_state.get('cmm_context', {})
-    model = st.session_state.get('cmm_model', {})
-    if not is_gnb(model) or not isinstance(context, dict):
+    context = st.session_state.get('cmm_context') or {}
+    model = st.session_state.get('cmm_model') or {}
+    if not model_is_resident(model) or not isinstance(context,dict):
         return context
-    # Preserve all server values and add the meanings of GNB questionnaire codes.
-    # In particular GNB gender=1 means male, unlike the original LR encoding.
     context = dict(context)
     answers = {}
-    for field in st.session_state.get('cmm_schema', {}).get('form_fields', []):
+    for field in st.session_state.cmm_schema.get('form_fields') or []:
         name = field.get('key') or field.get('name')
         if name not in context:
             continue
         value = context[name]
         if field.get('type') == 'single_choice':
-            labels = {str(o.get('value')): o.get('label') for o in field.get('options', []) if isinstance(o, dict)}
-            value = labels.get(str(value), value)
+            labels = {str(o.get('value')):o.get('label') for o in field.get('options') or [] if isinstance(o,dict)}
+            value = labels.get(str(value),value)
         answers[field.get('label') or name] = value
     context['_questionnaire_answers'] = answers
-    context['_screening_model'] = {
-        key: model[key] for key in ('model', 'model_version', 'target', 'probability',
-                                    'research_screening_threshold', 'screen_positive', 'scope', 'notes')
-        if key in model
-    }
+    context['_screening_model'] = {k:model[k] for k in ('model','model_version','target','probability','research_screening_threshold','screen_positive','scope','notes') if k in model}
     return context
 
 
-def setting(name, default=''):
-    try:
-        return str(st.secrets.get(name,'') or os.environ.get(name,default))
-    except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
-        return os.environ.get(name,default)
-
-
-APP_KEY=setting('ADP_APP_KEY').strip()
-if not APP_KEY or '填写' in APP_KEY:
-    st.info('首次配置：在 .streamlit/secrets.toml 中填写 ADP_APP_KEY。云端部署时填入应用的 Secrets 设置。')
-    st.stop()
-
-
-def reset():
-    for key in list(st.session_state):
-        if key.startswith(('cmm_','cmmform:')):
-            del st.session_state[key]
-
-
-def menu():
-    for key in ('cmm_report','cmm_context','cmm_chat','cmm_receipt','cmm_model'):
-        st.session_state.pop(key,None)
-    st.session_state.cmm_schema=st.session_state.get('cmm_menu',{})
-    st.session_state.cmm_stage='action'
-    st.session_state.cmm_revision+=1
-    st.session_state.cmm_result={}
-
-
-if st.sidebar.button('退出当前档案'):
-    reset()
-    st.rerun()
-if 'cmm_user_id' not in st.session_state:
-    st.session_state.update(cmm_user_id=uuid.uuid4().hex,cmm_stage='init',
-                            cmm_revision=0,cmm_session='',cmm_result={},cmm_role='',cmm_identity_context='')
-stage_labels={'init':'准备登录','login':'登录','action':'档案操作','screen':'填写筛查表单',
-              'report':'查看报告','finished':'本次处理结束','uncertain':'核对提交状态'}
-st.sidebar.caption('当前步骤：'+stage_labels.get(st.session_state.cmm_stage,''))
-verified_role = st.session_state.get('cmm_role', '')
-if verified_role:
-    st.sidebar.caption('当前身份：'+{'resident':'居民','admin':'管理员'}[verified_role])
-
-
-def invoke(action,**payload):
-    if action in ('action', 'screen') and st.session_state.get('cmm_identity_context'):
-        payload['identity_context'] = st.session_state.cmm_identity_context
-    try:
-        with st.spinner('正在生成报告，请稍候…' if action=='screen' else '正在处理，请稍候…'):
-            return call_workflow(APP_KEY,st.session_state.cmm_user_id,action,
-                                 on_event=lambda event:st.error(event['message']),**payload)
-    except ADPError as exc:
-        st.session_state.cmm_result={'ok':False,'status':'connection_error','message':str(exc),'data':{}}
-        if action=='screen':
-            st.session_state.cmm_stage='uncertain'
-        elif action=='init':
-            st.session_state.cmm_stage='login'
+def render_current_report():
+    receipt = st.session_state.get('cmm_receipt') or {}
+    record = dict(receipt, report=st.session_state.get('cmm_report',''), model_result=st.session_state.get('cmm_model') or {}, raw_form_data=st.session_state.get('cmm_context') or {})
+    show_record(record, current=True)
+    for item in st.session_state.get('cmm_chat') or []:
+        with st.chat_message(item['role']):
+            st.markdown(display_copy(item['content']))
+    question = st.chat_input('对这份报告还有疑问？在这里提问')
+    if question:
+        answer = invoke('chat', query=question, patient_context=context_for_chat(), screening_report=st.session_state.cmm_report)
+        if answer.get('ok'):
+            st.session_state.setdefault('cmm_chat',[]).extend([{'role':'user','content':question},{'role':'assistant','content':answer.get('message','')}])
+        st.session_state.cmm_result = answer
         st.rerun()
 
 
-def apply_result(result):
-    st.session_state.cmm_result=result
-    status,data=result['status'],result['data']
-    role = normalize_role(data.get('role'))
-    if role:
-        st.session_state.cmm_role = role
-    if st.session_state.cmm_stage=='init' and status!='login_form':
-        st.session_state.cmm_stage='login'
-    if data.get('session_token'):
-        st.session_state.cmm_session=data['session_token']
-    if status=='login_form':
-        st.session_state.cmm_stage='login'
-        st.session_state.cmm_schema=data
-        st.session_state.cmm_revision+=1
-    elif status=='login_ok':
-        st.session_state.cmm_identity_context = data.get('identity_context') or ''
-        st.session_state.cmm_stage='action'
-        st.session_state.cmm_menu=data
-        st.session_state.cmm_schema=data
-        st.session_state.cmm_revision+=1
-    elif status=='screen_form':
-        error = schema_error(data, st.session_state.get('cmm_role', ''))
-        if error:
-            st.session_state.cmm_stage = 'finished'
-            received_fields = data.get('form_fields') or []
-            safe_names = [f.get('key') or f.get('name') for f in received_fields if isinstance(f, dict)]
-            # Diagnose layout and version only; never show tokens or resident values.
-            diagnostic = {'workflow_revision': data.get('workflow_revision') or '响应未标记版本',
-                          'confirmed_role': st.session_state.get('cmm_role', '') or '未返回',
-                          'response_role': normalize_role(data.get('role')) or '未返回',
-                          'field_count': len(received_fields), 'field_keys': safe_names}
-            st.session_state.cmm_result = dict(result, ok=False, status='schema_mismatch', message=error,
-                                               data={'form_diagnostics': diagnostic})
-            return
-        st.session_state.cmm_stage='screen'
-        st.session_state.cmm_schema=data
-        st.session_state.cmm_revision+=1
-        for key in ('cmm_report','cmm_context','cmm_chat','cmm_receipt','cmm_model'):
-            st.session_state.pop(key,None)
-    elif status=='archive_result':
-        st.session_state.cmm_stage='action'
-        if data.get('fields'):
-            st.session_state.cmm_schema=data
-            st.session_state.cmm_menu=data
-            st.session_state.cmm_revision+=1
-    elif status=='report_ready':
-        st.session_state.cmm_stage='report'
-        st.session_state.cmm_report=data.get('report') or result.get('message','')
-        st.session_state.cmm_context=data.get('patient_context',{})
-        st.session_state.cmm_receipt=data
-        st.session_state.cmm_model=data.get('model_result',{})
-        st.session_state.cmm_chat=[]
-    elif status in ('validation_failed','not_applicable','model_failed','save_failed','role_unavailable'):
-        st.session_state.cmm_stage='finished'
-    elif status=='update_required':
-        st.session_state.cmm_stage='finished'
-        for key in ('cmm_report','cmm_context','cmm_chat','cmm_model','cmm_receipt'):
-            st.session_state.pop(key,None)
-    elif status=='emergency' and result.get('action')=='screen':
-        st.session_state.cmm_stage='finished'
+def select_patient(phone):
+    st.session_state.cmm_staff_phone = phone
+    home()
 
 
-if st.session_state.cmm_stage=='init':
+def render_patients():
+    heading('居民档案', '选择居民后，可开展健康评估或查询历史报告。')
+    data = st.session_state.get('cmm_patients') or {}
+    patients = data.get('patients') or []
+    if not patients:
+        text = str(data.get('display_text') or '')
+        patients = [{'patient_id':p} for p in dict.fromkeys(re.findall(r'BJ1\d{10}',text))]
+    if not patients:
+        st.info('暂未找到居民档案。可以返回服务首页，按居民手机号查询。')
+    for patient in patients:
+        patient_id = str(patient.get('patient_id') or '')
+        phone = patient_id[2:] if re.fullmatch(r'BJ1\d{10}',patient_id) else ''
+        if not phone:
+            continue
+        with st.container(border=True):
+            st.write('居民手机号：'+phone)
+            st.button('进入居民档案', key='cmm_patient_'+patient_id, on_click=select_patient, args=(phone,), width='stretch')
+
+
+if st.session_state.cmm_stage == 'init':
     apply_result(invoke('init'))
     st.rerun()
 
-result=st.session_state.cmm_result
-message_area = st.empty()
-if result.get('message') and result.get('status') not in ('report_ready','chat_answer'):
-    if result.get('data',{}).get('emergency'):
-        message_area.error(result['message'])
-    elif result.get('ok'):
-        message_area.markdown(result['message'])
-    else:
-        message_area.warning(result['message'])
-if result.get('status') == 'schema_mismatch':
-    with st.expander('连接诊断信息'):
-        st.json(result.get('data', {}).get('form_diagnostics', {}))
+stage = st.session_state.cmm_stage
+navigation = st.sidebar.empty()
+if st.session_state.cmm_role and stage not in ('init','login'):
+    with navigation.container():
+        st.subheader('心有灵析')
+        st.caption('当前身份：'+('医务人员' if st.session_state.cmm_role=='admin' else '居民'))
+        if st.session_state.cmm_patient_id and st.session_state.cmm_role=='resident':
+            st.caption('档案编号：'+st.session_state.cmm_patient_id)
+        st.button('健康服务首页', key='cmm_nav_home', on_click=home, width='stretch')
+        st.button('退出登录', key='cmm_nav_logout', on_click=reset, width='stretch')
+    if stage != 'action' and st.button('返回健康服务', key='cmm_return_top'):
+        home()
+        st.rerun()
+else:
+    navigation.empty()
 
-
-def render_field(field, prefix, index):
-    name=field.get('key') or field.get('name')
-    if not name:
-        st.error('表单中有缺少字段标识的项目，请检查档案服务返回的表单。')
-        st.stop()
-    label=field.get('label') or name
-    required=field.get('required') is True
-    initial=field.get('initial_value',field.get('default_value',''))
-    key=prefix+':'+str(index)+':'+name
-    kind=field.get('type','text')
-    if kind=='hidden':
-        return name,initial if initial is not None else '',required,label
-    shown_label=label+(' *' if required else '')
-    if kind=='single_choice':
-        pairs=[(str(o.get('label',o.get('value',''))),o.get('value',''))
-               if isinstance(o,dict) else (str(o),o) for o in field.get('options') or []]
-        if not pairs or pairs[0][1]!='':
-            pairs.insert(0,('请选择',''))
-        options=[p[1] for p in pairs]
-        labels={str(p[1]):p[0] for p in pairs}
-        initial_index = next((i for i, option in enumerate(options) if str(option) == str(initial)), 0)
-        value=st.selectbox(shown_label,options,index=initial_index,
-                           format_func=lambda v,labels=labels:labels.get(str(v),str(v)),key=key)
-    elif kind in ('text','number','password','textarea'):
-        text='' if initial is None else str(initial)
-        if kind=='textarea':
-            value=st.text_area(shown_label,value=text,key=key)
-        else:
-            value=st.text_input(shown_label,value=text,placeholder=field.get('placeholder') or None,
-                                type='password' if kind=='password' or name=='access_code' else 'default',key=key)
-    else:
-        st.error('表单字段类型尚未适配：'+str(kind)+'。请根据档案服务的字段定义补充对应控件。')
-        st.stop()
-    return name,value,required,label
-
-
-def render_form(stage):
-    schema=st.session_state.get('cmm_schema',{})
-    fields=schema.get('form_fields') if stage=='screen' else schema.get('fields')
-    if not fields:
-        if stage=='login' and st.button('重新连接'):
-            st.session_state.cmm_stage='init'
-            st.rerun()
-        st.stop()
-    st.subheader(schema.get('form_title' if stage=='screen' else 'title') or '请填写')
-    if stage=='screen':
-        role = st.session_state.get('cmm_role', '')
-        if role == 'resident':
-            st.caption('居民筛查：请完成以下12项信息，带 * 的项目为必填项。')
-        elif role == 'admin':
-            st.caption('管理员筛查：保留原28项模型输入及急症问题，请按提示填写数值和单位。')
-        else:
-            st.caption('请按表单提示填写数值和单位，带 * 的项目为必填项。')
-    prefix='cmmform:'+str(st.session_state.cmm_revision)
-    with st.form(prefix):
-        values,missing={},[]
-        columns=st.columns(2) if stage=='screen' else None
-        for index,field in enumerate(fields):
-            if columns:
-                with columns[index%2]:
-                    name,value,required,label=render_field(field,prefix,index)
-            else:
-                name,value,required,label=render_field(field,prefix,index)
-            values[name]=value
-            if required and (value is None or value==''):
-                missing.append(label)
-        submitted=st.form_submit_button('提交筛查并生成报告' if stage=='screen' else '提交')
-    if submitted:
-        if missing:
-            st.warning('请填写：'+'、'.join(missing))
-        else:
-            args={'form_data':values}
-            if stage!='login':
-                args['session_token']=st.session_state.cmm_session
-            if stage=='screen':
-                ticket=schema.get('record_ticket','')
-                if not ticket:
-                    st.error('本次表单缺少提交凭证，请返回档案操作重新获取筛查表单。')
-                    st.stop()
-                args['record_ticket']=ticket
-            apply_result(invoke(stage,**args))
-            st.rerun()
-
+result = st.session_state.cmm_result
+if not result.get('ok', True) and result.get('message'):
+    st.warning(display_copy(result['message']))
+elif result.get('status') == 'emergency':
+    st.error(display_copy(result.get('message')))
+elif stage == 'action' and result.get('status') == 'archive_result' and result.get('message'):
+    st.success(display_copy(result['message']))
 
 form_area = st.empty()
-stage = st.session_state.cmm_stage
-if stage in ('login', 'action', 'screen'):
+view_area = st.empty()
+if stage in ('login','action','screen'):
+    view_area.empty()
     with form_area.container():
-        render_form(stage)
+        if stage == 'login':
+            render_login()
+        elif stage == 'action':
+            render_action()
+        else:
+            render_screen()
 else:
     form_area.empty()
+    with view_area.container():
+        if stage == 'history':
+            render_history()
+        elif stage == 'detail':
+            show_record(st.session_state.get('cmm_detail') or {})
+            if st.button('返回历史报告'):
+                do_action('查看历次记录')
+        elif stage == 'report':
+            render_current_report()
+        elif stage == 'patients':
+            render_patients()
+        elif stage == 'uncertain':
+            st.info('本次连接中断。为避免重复提交，请先查看历史记录，确认这次资料与报告是否已经保存。')
+            if st.button('核对历史记录', type='primary'):
+                do_action('查看历次记录')
+        elif stage == 'finished':
+            st.info('请查看上方提示，处理后返回健康服务首页继续。')
 
-
-def render_report():
-    receipt=st.session_state.get('cmm_receipt',{})
-    model=st.session_state.get('cmm_model',{})
-    if model:
-        display = model_display(model)
-        st.caption('本次模型：GNB · 12项居民信息' if display['gnb'] else '本次模型：LR · 28项模型输入')
-        cols=st.columns(2)
-        cols[0].metric(display['probability_label'], display['probability'])
-        cols[1].metric(display['level_label'], display['level'])
-        if display['gnb']:
-            st.caption('本次模型用于识别问卷定义的当前患病状态，不用于预测将来是否发病。结果不能替代医生诊断。')
-    if receipt.get('submitted_at'):
-        st.caption('提交时间：'+str(receipt['submitted_at'])+'　记录编号：'+str(receipt.get('record_id','')))
-    if receipt.get('model_archived') is True and receipt.get('report_archived') is True:
-        st.success('模型结果和报告已保存至居民档案。')
-    else:
-        st.warning(receipt.get('archive_status') or '报告已生成，请核对本次归档状态。')
-    st.markdown(st.session_state.cmm_report)
-    filename = 'GNB12居民筛查报告.md' if is_gnb(model) else 'CMM_LR筛查报告.md'
-    st.download_button('下载本次报告',st.session_state.cmm_report,file_name=filename,mime='text/markdown')
-    for entry in st.session_state.get('cmm_chat',[]):
-        with st.chat_message(entry['role']):
-            st.markdown(entry['content'])
-    question=st.chat_input('针对本次报告提问')
-    if question:
-        answer=invoke('chat',query=question,patient_context=context_for_chat(),
-                      screening_report=st.session_state.cmm_report)
-        st.session_state.setdefault('cmm_chat',[]).extend([
-            {'role':'user','content':question},{'role':'assistant','content':answer.get('message','')}])
-        apply_result(answer)
-        st.rerun()
-
-
-report_area = st.empty()
-if st.session_state.get('cmm_report'):
-    with report_area.container():
-        render_report()
-else:
-    report_area.empty()
-
-
-if st.session_state.cmm_stage in ('screen','report','finished','uncertain'):
-    if st.button('返回档案操作'):
-        menu()
-        st.rerun()
+st.markdown('<div class="footer">心有灵析 · “析”心守护<br>连接居家健康与专业服务</div>', unsafe_allow_html=True)

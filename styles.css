@@ -1,0 +1,56 @@
+:root { --ink:#173431; --muted:#647975; --teal:#167d73; --line:#dce8e4; --paper:#f4f8f6; }
+.stApp {background:var(--paper); color:var(--ink);}
+html,body,[class*="css"] {font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;}
+[data-testid="stMainBlockContainer"] {max-width:1080px; padding:2rem 2rem 4rem;}
+[data-testid="stHeader"] {background:rgba(244,248,246,.94);}
+[data-testid="stSidebar"] {background:#eef5f1; border-right:1px solid var(--line);}
+.brand {display:flex; align-items:center; gap:15px; padding:6px 0 22px; border-bottom:1px solid var(--line); margin-bottom:16px;}
+.brand-mark {display:grid; place-items:center; width:53px; height:53px; flex:0 0 53px; background:var(--teal); color:white; font-size:28px; font-weight:600; border-radius:17px 17px 17px 4px;}
+.brand-name {font-size:31px; line-height:1.25; font-weight:700; letter-spacing:2px; color:var(--ink);}
+.brand-sub {font-size:13px; color:var(--muted); margin-top:5px; letter-spacing:1px;}
+.eyebrow {font-size:12px; color:var(--teal); letter-spacing:2px; font-weight:600; margin-bottom:9px;}
+.intro-title {font-size:34px; line-height:1.5; font-weight:600; color:var(--ink); margin:14px 0; letter-spacing:1px;}
+.intro-text {font-size:16px; line-height:1.9; color:var(--muted); max-width:430px; margin-bottom:24px;}
+.service-point {padding:13px 0; border-top:1px solid var(--line); font-size:15px; line-height:1.7;}
+.service-point b {color:var(--ink); display:block; font-weight:600;}
+.service-point span {color:var(--muted); font-size:13px;}
+.section-head {margin:10px 0 17px;}
+.section-head h2 {font-size:26px; font-weight:600; line-height:1.5; margin:0 0 6px; color:var(--ink);}
+.section-head p {color:var(--muted); font-size:14px; line-height:1.8; margin:0;}
+[data-testid="stVerticalBlockBorderWrapper"] > div {border-radius:16px;}
+[data-testid="stForm"], .st-key-history_card, [class*="st-key-record_"] {background:white; border-color:var(--line); border-radius:18px; padding:22px;}
+[data-testid="stForm"] {box-shadow:0 8px 26px rgba(20,65,52,.035);}
+[data-testid="stTextInput"] input {min-height:45px;}
+[data-baseweb="input"],[data-baseweb="select"] > div {border-radius:10px; background:#f7faf8; border-color:var(--line);}
+[data-testid="stWidgetLabel"] p {font-size:15px; color:#29433e; font-weight:500;}
+.stButton > button, [data-testid="stFormSubmitButton"] button, [data-testid="stDownloadButton"] button {min-height:43px; border-radius:10px; font-weight:500;}
+.stButton > button[kind="primary"], [data-testid="stFormSubmitButton"] button[kind="primary"] {background:var(--teal); border-color:var(--teal); color:white;}
+button[data-testid^="stBaseButton-primary"] {background:var(--teal)!important; border-color:var(--teal)!important; color:white!important;}
+[data-testid="stTabs"] [aria-selected="true"] {color:var(--teal)!important;}
+[data-testid="stTabs"] [data-baseweb="tab-highlight"] {background-color:var(--teal)!important;}
+h1 {font-size:30px!important;} h2 {font-size:25px!important;} h3 {font-size:21px!important;} h4 {font-size:18px!important;}
+[data-testid="stMarkdownContainer"] {overflow-wrap:anywhere;}
+[data-testid="stMarkdownContainer"] p {line-height:1.9;}
+.record-meta {display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:12px;}
+.record-date {font-size:18px; color:var(--ink); font-weight:600; line-height:1.5;}
+.badge {display:inline-block; border-radius:100px; padding:4px 11px; background:#e7f4ed; color:#237044; font-size:12px; line-height:1.6;}
+.badge-pending {background:#fff3db; color:#896116;}.badge-void {background:#f1f1f1; color:#747474;}
+.record-kind {font-size:14px; color:var(--muted); margin-bottom:8px;}
+.record-id {font-size:12px; line-height:1.7; color:#788c86; overflow-wrap:anywhere; margin-bottom:16px;}
+.notice {border-left:3px solid #82bdb0; padding:12px 16px; background:#eaf4ef; color:#426359; line-height:1.8; font-size:14px; border-radius:0 10px 10px 0; margin:10px 0 18px;}
+.footer {font-size:12px; text-align:center; color:#82948d; margin-top:42px; padding-top:20px; border-top:1px solid var(--line); line-height:1.9;}
+[data-testid="stMetricValue"] {font-size:27px; color:var(--ink);}
+[data-testid="stMetricLabel"] p {font-size:13px; color:var(--muted);}
+[data-testid="stTabs"] [data-baseweb="tab-list"] {gap:18px;}
+[data-testid="stTabs"] button [data-testid="stMarkdownContainer"] p {font-size:16px;}
+@media(max-width:720px) {
+  [data-testid="stMainBlockContainer"] {padding:3.8rem 1rem 3rem;}
+  .brand {padding-bottom:16px; gap:11px;}.brand-mark {width:44px; height:44px; flex-basis:44px; font-size:24px; border-radius:14px 14px 14px 4px;}
+  .brand-name {font-size:26px;}.brand-sub {font-size:11px; letter-spacing:.4px;}
+  .intro-title {font-size:26px; margin:8px 0;}.intro-text {font-size:14px; margin-bottom:10px;}
+  .service-point {display:none;}.section-head h2 {font-size:23px;}
+  [data-testid="stForm"], [class*="st-key-record_"] {padding:15px; border-radius:14px;}
+  [data-testid="stHorizontalBlock"] {flex-wrap:wrap!important;}
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {min-width:min(100%,320px)!important; flex:1 1 320px!important;}
+  .record-date {font-size:17px;}.record-id {font-size:11px;}
+}
