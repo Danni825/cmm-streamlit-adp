@@ -37,7 +37,7 @@ if 'cmm_user_id' not in st.session_state:
                             cmm_patient_id='', cmm_staff_phone='', cmm_menu={}, cmm_schema={})
 st.session_state.cmm_ui_version = '3'
 
-st.markdown('<div class="brand"><div class="brand-mark">析</div><div><div class="brand-name">心有灵析</div><div class="brand-sub">心脑血管健康管理 · 居民与医务人员协同服务</div></div></div>', unsafe_allow_html=True)
+st.markdown('<div class="brand"><div class="brand-name">心有灵析</div><div class="brand-sub">心脑血管健康管理 · 居民与医务人员协同服务</div></div>', unsafe_allow_html=True)
 
 APP_KEY = setting('ADP_APP_KEY').strip()
 if not APP_KEY or '填写' in APP_KEY:
