@@ -29,13 +29,13 @@ def reset():
             del st.session_state[key]
 
 
-if st.session_state.get('cmm_ui_version') != '3':
+if st.session_state.get('cmm_ui_version') != '3.3':
     reset()
 if 'cmm_user_id' not in st.session_state:
     st.session_state.update(cmm_user_id=uuid.uuid4().hex, cmm_stage='init', cmm_revision=0,
                             cmm_session='', cmm_identity_context='', cmm_role='', cmm_result={},
-                            cmm_patient_id='', cmm_staff_phone='', cmm_menu={}, cmm_schema={})
-st.session_state.cmm_ui_version = '3'
+                            cmm_patient_id='', cmm_selected_phone='', cmm_menu={}, cmm_schema={})
+st.session_state.cmm_ui_version = '3.3'
 
 st.markdown('<div class="brand"><div class="brand-name">心有灵析</div><div class="brand-sub">心脑血管健康管理 · 居民与医务人员协同服务</div></div>', unsafe_allow_html=True)
 
@@ -50,10 +50,36 @@ def heading(title, description=''):
 
 
 def home():
-    for key in ('cmm_report', 'cmm_context', 'cmm_chat', 'cmm_receipt', 'cmm_model', 'cmm_detail'):
+    for key in ('cmm_report', 'cmm_context', 'cmm_chat', 'cmm_receipt', 'cmm_model', 'cmm_detail', 'cmm_detail_phone'):
         st.session_state.pop(key, None)
     st.session_state.cmm_result = {}
     st.session_state.cmm_stage = 'action' if st.session_state.get('cmm_session') and st.session_state.get('cmm_role') else 'login'
+
+
+def remember_patient(phone):
+    """Store the resident separately from widget state, which Streamlit cleans up."""
+    phone = str(phone or '').strip()
+    valid = phone if re.fullmatch(r'1\d{10}', phone) else ''
+    if valid != st.session_state.get('cmm_selected_phone', ''):
+        for key in ('cmm_history', 'cmm_history_meta', 'cmm_history_phone', 'cmm_detail',
+                    'cmm_detail_phone', 'cmm_open_record', 'cmm_report', 'cmm_context',
+                    'cmm_chat', 'cmm_receipt', 'cmm_model', 'cmm_request_phone'):
+            st.session_state.pop(key, None)
+        st.session_state.cmm_result = {}
+    st.session_state.cmm_selected_phone = valid
+
+
+def staff_phone_changed():
+    remember_patient(st.session_state.get('cmm_staff_phone', ''))
+
+
+def current_patient_phone():
+    stage = st.session_state.cmm_stage
+    if stage == 'action':
+        # An explicitly cleared/invalid input must never reuse a previous resident.
+        return str(st.session_state.get('cmm_staff_phone', '')).strip()
+    key = {'history':'cmm_history_phone', 'detail':'cmm_detail_phone'}.get(stage)
+    return str(st.session_state.get(key, '') if key else st.session_state.get('cmm_selected_phone', '')).strip()
 
 
 def schema_error(schema, role):
@@ -132,9 +158,13 @@ def apply_result(result):
             st.session_state.cmm_stage = 'history'
             st.session_state.cmm_history = history_records(data, result.get('message', ''))
             st.session_state.cmm_history_meta = data
+            st.session_state.cmm_history_phone = st.session_state.get('cmm_request_phone', '')
         elif command == '查看完整记录' or data.get('view_type') == 'record':
             st.session_state.cmm_stage = 'detail'
-            st.session_state.cmm_detail = record_detail(data, result.get('message',''), st.session_state.get('cmm_open_record',''))
+            record_id = st.session_state.get('cmm_open_record', '')
+            summary = next((row for row in st.session_state.get('cmm_history', []) if row.get('record_id') == record_id), None)
+            st.session_state.cmm_detail = record_detail(data, result.get('message',''), record_id, summary=summary)
+            st.session_state.cmm_detail_phone = st.session_state.get('cmm_request_phone', '')
         elif command == '查看居民列表':
             st.session_state.cmm_stage = 'patients'
             st.session_state.cmm_patients = data
@@ -156,12 +186,14 @@ def apply_result(result):
 def do_action(command, **values):
     form = dict(values, action=command)
     if st.session_state.cmm_role == 'admin':
-        phone = str(form.get('phone') or st.session_state.get('cmm_staff_phone') or '').strip()
+        phone = str(form['phone'] if 'phone' in form else current_patient_phone()).strip()
         if command not in ('查看居民列表','退出档案','退出管理','退出') and not re.fullmatch(r'1\d{10}', phone):
             st.warning('请先填写要服务的居民11位手机号。')
             return False
-        if phone:
+        if re.fullmatch(r'1\d{10}', phone):
+            remember_patient(phone)
             form['phone'] = phone
+        st.session_state.cmm_request_phone = phone
     st.session_state.cmm_last_command = command
     if command == '查看完整记录':
         st.session_state.cmm_open_record = str(form.get('record_id') or '')
@@ -237,7 +269,10 @@ def render_action():
     heading('居民健康服务' if staff else '我的健康服务',
             '选择居民后开展健康评估、报告查询和档案维护。' if staff else '把每次评估与报告留在这里，方便后续查看和健康沟通。')
     if staff:
-        st.text_input('当前服务居民手机号', placeholder='请输入11位居民手机号', max_chars=11, key='cmm_staff_phone')
+        if 'cmm_staff_phone' not in st.session_state:
+            st.session_state.cmm_staff_phone = st.session_state.get('cmm_selected_phone', '')
+        st.text_input('当前服务居民手机号', placeholder='请输入11位居民手机号', max_chars=11,
+                      key='cmm_staff_phone', on_change=staff_phone_changed)
     columns = st.columns(3)
     for column, label, command, intro in zip(columns,
             ['开始健康评估','查看历史报告','继续上次填写'],
@@ -401,6 +436,7 @@ def render_current_report():
 
 
 def select_patient(phone):
+    remember_patient(phone)
     st.session_state.cmm_staff_phone = phone
     home()
 
@@ -441,6 +477,10 @@ if st.session_state.cmm_role and stage not in ('init','login'):
     if stage != 'action' and st.button('返回健康服务', key='cmm_return_top'):
         home()
         st.rerun()
+    if st.session_state.cmm_role == 'admin' and stage in ('history','detail','screen','report','uncertain'):
+        phone = current_patient_phone()
+        if phone:
+            st.caption('当前服务居民手机号：'+phone)
 else:
     navigation.empty()
 
