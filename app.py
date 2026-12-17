@@ -296,9 +296,9 @@ def invoke_report(**payload):
     th = threading.Thread(target=worker, daemon=True)
     th.start()
 
-    # 主线程按真实时间推进阶段，进度条在阶段内平滑爬升，不会长时间钉在同一格。
+    # 主线程按真实时间推进阶段，进度条持续爬升；到顶后小幅脉动，绝不僵住。
     start = time.time()
-    bounds = [(0, 2, 8, 40), (2, 7, 40, 74), (7, 187, 74, 96)]
+    bounds = [(0, 2, 8, 42), (2, 7, 42, 76), (7, 47, 76, 97)]
     shown['pct'] = -1
     while not state['done']:
         elapsed = time.time() - start
@@ -312,7 +312,11 @@ def invoke_report(**payload):
             idx = max(idx, 2)
         set_stage(idx)
         t0, t1, p0, p1 = bounds[idx]
-        pct = min(p1, p0 + int((elapsed - t0) / (t1 - t0) * (p1 - p0)))
+        if elapsed < t1:
+            pct = p0 + int((elapsed - t0) / (t1 - t0) * (p1 - p0))
+        else:
+            # 报告仍在生成但进度已到顶：在 94~97 间缓慢脉动，表示仍在处理中。
+            pct = [94, 95, 96, 97, 96, 95][int((elapsed - t1) * 3) % 6]
         if pct != shown['pct']:
             shown['pct'] = pct
             try:
