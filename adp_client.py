@@ -159,10 +159,14 @@ class ResponseCollector:
                 self.inspect(text)
             # 流式正文提取不依赖类型标记：delta 可能早于 message.added 到达。
             if self.on_delta:
-                preview = extract_partial_report(text, self.request_id)
-                if preview and (not hasattr(self, '_last_delta') or preview != self._last_delta):
-                    self._last_delta = preview
-                    self.on_delta(preview)
+                try:
+                    preview = extract_partial_report(text, self.request_id)
+                    if preview and (not hasattr(self, '_last_delta') or preview != self._last_delta):
+                        self._last_delta = preview
+                        self.on_delta(preview)
+                except Exception:
+                    # 流式呈现失败不得影响业务响应收集与报告生成。
+                    pass
 
     def message(self, message, default_id=''):
         if not isinstance(message, dict):

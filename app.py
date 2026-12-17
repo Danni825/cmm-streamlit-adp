@@ -248,20 +248,27 @@ def invoke_report(**payload):
             return
         shown['stage'] = index
         pct = [12, 45, 78][index] if 0 <= index < 3 else 90
-        stage_box.markdown(
-            '<div class="gen-stage"><span class="gen-dot"></span>' +
-            html.escape(REPORT_STAGES[index] if 0 <= index < len(REPORT_STAGES) else '即将完成…') +
-            '</div>', unsafe_allow_html=True)
-        progress.progress(pct)
+        try:
+            stage_box.markdown(
+                '<div class="gen-stage"><span class="gen-dot"></span>' +
+                html.escape(REPORT_STAGES[index] if 0 <= index < len(REPORT_STAGES) else '即将完成…') +
+                '</div>', unsafe_allow_html=True)
+            progress.progress(pct)
+        except Exception:
+            pass
 
     def on_delta(preview):
         text = display_copy(preview)
         if len(text) <= len(shown['text']):
             return
+        # 始终累加正文，界面刷新失败也不影响报告生成与后续打字机兜底。
         shown['text'] = text
         if shown['stage'] < 2:
             set_stage(2)
-        stream_box.markdown(text + '<span class="gen-caret"></span>', unsafe_allow_html=True)
+        try:
+            stream_box.markdown(text + '<span class="gen-caret"></span>', unsafe_allow_html=True)
+        except Exception:
+            pass
 
     def on_event(event):
         message = display_copy(event.get('message'))
@@ -269,20 +276,25 @@ def invoke_report(**payload):
             st.error(message)
 
     set_stage(0)
-    # 在等待早期稍作停留，让用户先看到阶段 1，再进入分析阶段。
-    stage_box.markdown(
-        '<div class="gen-stage"><span class="gen-dot"></span>' + html.escape(REPORT_STAGES[0]) + '</div>',
-        unsafe_allow_html=True)
+    try:
+        stage_box.markdown(
+            '<div class="gen-stage"><span class="gen-dot"></span>' + html.escape(REPORT_STAGES[0]) + '</div>',
+            unsafe_allow_html=True)
+    except Exception:
+        pass
     result = call_workflow(APP_KEY, st.session_state.cmm_user_id, 'screen',
                            on_event=on_event, on_delta=on_delta, **payload)
 
     # 标记这次报告是否真正走过了流式增量；供报告页决定是否再打字播放。
     st.session_state.cmm_report_streamed = len(shown['text'].strip()) >= 40
 
-    progress.progress(100)
-    stage_box.empty()
-    progress.empty()
-    stream_box.empty()
+    try:
+        progress.progress(100)
+        stage_box.empty()
+        progress.empty()
+        stream_box.empty()
+    except Exception:
+        pass
     return result
 
 
@@ -3939,7 +3951,10 @@ def show_record(record, current=False):
                 else:
                     st.warning('报告已生成，保存状态尚未确认。请到历史记录核对后再开始新的评估。')
             if current and st.session_state.pop('cmm_report_fresh', False):
-                st.write_stream(type_chunks(report))
+                try:
+                    st.write_stream(type_chunks(report))
+                except Exception:
+                    st.markdown(display_copy(report))
             else:
                 st.markdown(display_copy(report))
             st.caption('本次评估依据填写信息提供健康管理参考，不代表疾病诊断或未来发病概率。')
