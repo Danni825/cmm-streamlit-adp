@@ -3,6 +3,7 @@
 import html
 import os
 import re
+import time
 import uuid
 from base64 import b64decode
 
@@ -135,6 +136,11 @@ h1 {font-size:30px!important;} h2 {font-size:25px!important;} h3 {font-size:21px
 .st-key-cmm_phone_consent label{align-items:flex-start}
 .st-key-cmm_phone_consent label:has(input:checked)>span:first-child{background-color:#08796b;border-color:#08796b}
 [data-testid=stColumn]:has(.st-key-cmm_login_role) [data-testid=stFormSubmitButton] button:disabled{background:#dceae5!important;color:#47655e!important;border-color:#dceae5!important;opacity:1}
+.gen-stage{display:flex;align-items:center;gap:10px;padding:14px 16px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--teal);font-size:15px;margin:6px 0 12px}
+.gen-dot{width:10px;height:10px;border-radius:50%;background:var(--teal);animation:gen-pulse 1.1s ease-in-out infinite;flex:none}
+@keyframes gen-pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1.15)}}
+.gen-caret{display:inline-block;width:7px;height:1em;margin-left:2px;background:var(--teal);vertical-align:-2px;animation:gen-blink .9s steps(1) infinite}
+@keyframes gen-blink{50%{opacity:0}}
 """+'</style>', unsafe_allow_html=True)
 
 
@@ -218,14 +224,77 @@ def schema_error(schema, role):
     return ''
 
 
+REPORT_STAGES = ['正在核对填写信息…', '正在分析健康指标…', '正在生成健康报告…']
+
+
+def type_chunks(text, size=8, delay=0.012):
+    """逐字吐出文本，供 st.write_stream 做打字机效果。"""
+    text = display_copy(text)
+    for start in range(0, len(text), size):
+        yield text[start:start + size]
+        if delay:
+            time.sleep(delay)
+
+
+def invoke_report(**payload):
+    """生成健康报告：等待期间按阶段提示并在 ADP 流式返回时逐字呈现。"""
+    stage_box = st.empty()
+    progress = st.progress(0)
+    stream_box = st.empty()
+    shown = {'text': '', 'stage': -1}
+
+    def set_stage(index):
+        if index == shown['stage']:
+            return
+        shown['stage'] = index
+        pct = [12, 45, 78][index] if 0 <= index < 3 else 90
+        stage_box.markdown(
+            '<div class="gen-stage"><span class="gen-dot"></span>' +
+            html.escape(REPORT_STAGES[index] if 0 <= index < len(REPORT_STAGES) else '即将完成…') +
+            '</div>', unsafe_allow_html=True)
+        progress.progress(pct)
+
+    def on_delta(preview):
+        text = display_copy(preview)
+        if len(text) <= len(shown['text']):
+            return
+        shown['text'] = text
+        if shown['stage'] < 2:
+            set_stage(2)
+        stream_box.markdown(text + '<span class="gen-caret"></span>', unsafe_allow_html=True)
+
+    def on_event(event):
+        message = display_copy(event.get('message'))
+        if message:
+            st.error(message)
+
+    set_stage(0)
+    # 在等待早期稍作停留，让用户先看到阶段 1，再进入分析阶段。
+    stage_box.markdown(
+        '<div class="gen-stage"><span class="gen-dot"></span>' + html.escape(REPORT_STAGES[0]) + '</div>',
+        unsafe_allow_html=True)
+    result = call_workflow(APP_KEY, st.session_state.cmm_user_id, 'screen',
+                           on_event=on_event, on_delta=on_delta, **payload)
+
+    # 标记这次报告是否真正走过了流式增量；供报告页决定是否再打字播放。
+    st.session_state.cmm_report_streamed = len(shown['text'].strip()) >= 40
+
+    progress.progress(100)
+    stage_box.empty()
+    progress.empty()
+    stream_box.empty()
+    return result
+
+
 def invoke(action, **payload):
     if action in ('action', 'screen') and st.session_state.get('cmm_identity_context'):
         payload['identity_context'] = st.session_state.cmm_identity_context
     try:
-        text = '正在整理本次健康报告，请稍候…' if action == 'screen' else '正在读取，请稍候…'
-        with st.spinner(text):
-            return call_workflow(APP_KEY, st.session_state.cmm_user_id, action,
-                                 on_event=lambda event: st.error(display_copy(event.get('message'))), **payload)
+        if action != 'screen':
+            with st.spinner('正在读取，请稍候…'):
+                return call_workflow(APP_KEY, st.session_state.cmm_user_id, action,
+                                     on_event=lambda event: st.error(display_copy(event.get('message'))), **payload)
+        return invoke_report(**payload)
     except ADPError as exc:
         # Do not expose platform URLs or secret configuration in the resident's error notice.
         message = re.sub(r'https?://\S+', '服务接口', str(exc))
@@ -301,6 +370,8 @@ def apply_result(result):
         st.session_state.cmm_receipt = data
         st.session_state.cmm_model = data.get('model_result') or {}
         st.session_state.cmm_chat = []
+        # 若等待期间已流式呈现过正文，报告页直接展示；否则在报告页播放一次打字机。
+        st.session_state.cmm_report_fresh = not st.session_state.get('cmm_report_streamed', False)
     elif status == 'emergency' and result.get('action') == 'screen':
         st.session_state.cmm_stage = 'finished'
 
@@ -3867,7 +3938,10 @@ def show_record(record, current=False):
                     st.success('报告已保存，可在历史评估与报告中再次查看。')
                 else:
                     st.warning('报告已生成，保存状态尚未确认。请到历史记录核对后再开始新的评估。')
-            st.markdown(display_copy(report))
+            if current and st.session_state.pop('cmm_report_fresh', False):
+                st.write_stream(type_chunks(report))
+            else:
+                st.markdown(display_copy(report))
             st.caption('本次评估依据填写信息提供健康管理参考，不代表疾病诊断或未来发病概率。')
             st.download_button('下载健康报告', display_copy(report), file_name='心有灵析_健康报告.md', mime='text/markdown', key='cmm_download_'+str(record.get('record_id') or 'current'))
         else:

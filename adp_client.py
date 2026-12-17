@@ -3,6 +3,7 @@
 Reference: https://cloud.tencent.com/document/product/1759/129202
 """
 import json
+import re
 import uuid
 import requests
 
@@ -57,6 +58,55 @@ def find_business_response(value, request_id, protocol=PROTOCOL, depth=0):
     return None
 
 
+def extract_partial_report(text, request_id=None, protocol=PROTOCOL):
+    """Best-effort extraction of the report string from a possibly-incomplete
+    business envelope. The workflow streams one JSON reply; while it is still
+    arriving json.loads fails, so we scan for the last "report" value by hand
+    and unescape it. Returns '' until a usable fragment appears.
+    """
+    if not isinstance(text, str) or not text:
+        return ''
+    at = text.rfind('"report"')
+    if at < 0:
+        return ''
+    colon = text.find(':', at + len('"report"'))
+    if colon < 0:
+        return ''
+    i = colon + 1
+    while i < len(text) and text[i] in ' \r\n\t':
+        i += 1
+    if i >= len(text) or text[i] != '"':
+        return ''
+    i += 1
+    out = []
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            break
+        if ch == '\\':
+            if i + 1 >= len(text):
+                break
+            nxt = text[i + 1]
+            simple = {'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f': '\f', '"': '"', '\\': '\\', '/': '/'}
+            if nxt in simple:
+                out.append(simple[nxt])
+                i += 2
+                continue
+            if nxt == 'u' and i + 5 < len(text):
+                hexpart = text[i + 2:i + 6]
+                try:
+                    out.append(chr(int(hexpart, 16)))
+                    i += 6
+                    continue
+                except ValueError:
+                    pass
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
 def sse_events(lines):
     """Read SSE framing, including comments and multi-line data fields."""
     name, data = '', []
@@ -79,9 +129,10 @@ def sse_events(lines):
 
 
 class ResponseCollector:
-    def __init__(self, request_id, on_event=None):
+    def __init__(self, request_id, on_event=None, on_delta=None):
         self.request_id = request_id
         self.on_event = on_event
+        self.on_delta = on_delta
         self.message_types = {}
         self.parts = {}
         self.result = None
@@ -100,10 +151,18 @@ class ResponseCollector:
                 self.on_event(event)
 
     def inspect_parts(self, message_id):
-        if self.message_types.get(message_id) == 'reply':
-            for (mid, _), text in self.parts.items():
-                if mid == message_id:
-                    self.inspect(text)
+        for (mid, _), text in self.parts.items():
+            if mid != message_id:
+                continue
+            # 业务信封只在 reply 消息里解析，避免把 request_ack 当成回复。
+            if self.message_types.get(message_id) == 'reply':
+                self.inspect(text)
+            # 流式正文提取不依赖类型标记：delta 可能早于 message.added 到达。
+            if self.on_delta:
+                preview = extract_partial_report(text, self.request_id)
+                if preview and (not hasattr(self, '_last_delta') or preview != self._last_delta):
+                    self._last_delta = preview
+                    self.on_delta(preview)
 
     def message(self, message, default_id=''):
         if not isinstance(message, dict):
@@ -146,7 +205,7 @@ class ResponseCollector:
         # request_ack contains the user's own input and must never be used as a reply.
 
 
-def call_workflow(app_key, user_id, action, *, on_event=None, timeout=300, **payload):
+def call_workflow(app_key, user_id, action, *, on_event=None, on_delta=None, timeout=300, **payload):
     if not isinstance(app_key,str) or not app_key.strip() or '填写' in app_key:
         raise ADPError('请先配置已发布 ADP 应用的 ADP_APP_KEY。')
     if not user_id:
@@ -159,7 +218,7 @@ def call_workflow(app_key, user_id, action, *, on_event=None, timeout=300, **pay
             'Stream':'enable','Incremental':True,'WorkflowStatus':'enable'}
     # Each call gets a fresh ADP conversation. Business state is carried by the
     # workflow's session_token, record_ticket, patient_context and screening_report.
-    collector = ResponseCollector(request_id,on_event)
+    collector = ResponseCollector(request_id,on_event,on_delta)
     secrets = [app_key, payload.get('session_token'), payload.get('record_ticket'), payload.get('identity_context')]
     form = payload.get('form_data') or {}
     if isinstance(form,dict):
