@@ -3,6 +3,7 @@
 import html
 import os
 import re
+import threading
 import time
 import uuid
 from base64 import b64decode
@@ -236,58 +237,96 @@ def type_chunks(text, size=8, delay=0.012):
             time.sleep(delay)
 
 
+def scroll_to_report_top():
+    """把页面滚动回顶部，让逐字打字从报告开头开始可见。"""
+    js = ("<script>try{"
+          "var d=window.parent.document,"
+          "c=d.querySelector('[data-testid=stAppViewContainer]')||d.querySelector('.main');"
+          "if(c){c.scrollTop=0;}"
+          "window.parent.scrollTo(0,0);"
+          "}catch(e){}</script>")
+    try:
+        st.components.v1.html(js, height=0, scrolling=False)
+    except Exception:
+        pass
+
+
 def invoke_report(**payload):
-    """生成健康报告：等待期间按阶段提示并在 ADP 流式返回时逐字呈现。"""
+    """生成健康报告：后台线程调用 ADP，主线程真实推进阶段并逐字呈现。"""
     stage_box = st.empty()
     progress = st.progress(0)
     stream_box = st.empty()
     shown = {'text': '', 'stage': -1}
+    err_msgs = []
+    state = {'result': None, 'error': None, 'done': False}
+    user_id = st.session_state.cmm_user_id
+
+    # 回调只做纯数据收集，不触碰任何 st 组件（后台线程禁止操作界面）。
+    def on_event(event):
+        message = display_copy(event.get('message'))
+        if message:
+            err_msgs.append(message)
+
+    def on_delta(preview):
+        text = display_copy(preview)
+        if len(text) > len(shown['text']):
+            shown['text'] = text
+
+    def worker():
+        try:
+            state['result'] = call_workflow(APP_KEY, user_id, 'screen',
+                                            on_event=on_event, on_delta=on_delta, **payload)
+        except Exception as exc:
+            state['error'] = exc
+        finally:
+            state['done'] = True
 
     def set_stage(index):
         if index == shown['stage']:
             return
         shown['stage'] = index
-        pct = [12, 45, 78][index] if 0 <= index < 3 else 90
         try:
             stage_box.markdown(
                 '<div class="gen-stage"><span class="gen-dot"></span>' +
                 html.escape(REPORT_STAGES[index] if 0 <= index < len(REPORT_STAGES) else '即将完成…') +
                 '</div>', unsafe_allow_html=True)
-            progress.progress(pct)
         except Exception:
             pass
 
-    def on_delta(preview):
-        text = display_copy(preview)
-        if len(text) <= len(shown['text']):
-            return
-        # 始终累加正文，界面刷新失败也不影响报告生成与后续打字机兜底。
-        shown['text'] = text
-        if shown['stage'] < 2:
-            set_stage(2)
-        try:
-            stream_box.markdown(text + '<span class="gen-caret"></span>', unsafe_allow_html=True)
-        except Exception:
-            pass
+    th = threading.Thread(target=worker, daemon=True)
+    th.start()
 
-    def on_event(event):
-        message = display_copy(event.get('message'))
-        if message:
-            st.error(message)
+    # 主线程按真实时间推进阶段，进度条在阶段内平滑爬升，不会长时间钉在同一格。
+    start = time.time()
+    bounds = [(0, 2, 8, 40), (2, 7, 40, 74), (7, 187, 74, 96)]
+    shown['pct'] = -1
+    while not state['done']:
+        elapsed = time.time() - start
+        if elapsed >= bounds[2][0]:
+            idx = 2
+        elif elapsed >= bounds[1][0]:
+            idx = 1
+        else:
+            idx = 0
+        if shown['text']:
+            idx = max(idx, 2)
+        set_stage(idx)
+        t0, t1, p0, p1 = bounds[idx]
+        pct = min(p1, p0 + int((elapsed - t0) / (t1 - t0) * (p1 - p0)))
+        if pct != shown['pct']:
+            shown['pct'] = pct
+            try:
+                progress.progress(pct)
+            except Exception:
+                pass
+        if shown['text']:
+            try:
+                stream_box.markdown(shown['text'] + '<span class="gen-caret"></span>', unsafe_allow_html=True)
+            except Exception:
+                pass
+        time.sleep(0.15)
 
-    set_stage(0)
-    try:
-        stage_box.markdown(
-            '<div class="gen-stage"><span class="gen-dot"></span>' + html.escape(REPORT_STAGES[0]) + '</div>',
-            unsafe_allow_html=True)
-    except Exception:
-        pass
-    result = call_workflow(APP_KEY, st.session_state.cmm_user_id, 'screen',
-                           on_event=on_event, on_delta=on_delta, **payload)
-
-    # 标记这次报告是否真正走过了流式增量；供报告页决定是否再打字播放。
-    st.session_state.cmm_report_streamed = len(shown['text'].strip()) >= 40
-
+    th.join()
     try:
         progress.progress(100)
         stage_box.empty()
@@ -295,7 +334,16 @@ def invoke_report(**payload):
         stream_box.empty()
     except Exception:
         pass
-    return result
+    for message in err_msgs:
+        try:
+            st.error(message)
+        except Exception:
+            pass
+    # 无论等待期是否收到增量，报告页都无条件播放一次打字机，保证逐字效果可见。
+    st.session_state.cmm_report_streamed = False
+    if state['error'] is not None:
+        raise state['error']
+    return state['result']
 
 
 def invoke(action, **payload):
@@ -3951,6 +3999,7 @@ def show_record(record, current=False):
                 else:
                     st.warning('报告已生成，保存状态尚未确认。请到历史记录核对后再开始新的评估。')
             if current and st.session_state.pop('cmm_report_fresh', False):
+                scroll_to_report_top()
                 try:
                     st.write_stream(type_chunks(report))
                 except Exception:
