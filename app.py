@@ -139,6 +139,7 @@ h1 {font-size:30px!important;} h2 {font-size:25px!important;} h3 {font-size:21px
 [data-testid=stColumn]:has(.st-key-cmm_login_role) [data-testid=stFormSubmitButton] button:disabled{background:#dceae5!important;color:#47655e!important;border-color:#dceae5!important;opacity:1}
 .gen-stage{display:flex;align-items:center;gap:10px;padding:14px 16px;background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--teal);font-size:15px;margin:6px 0 12px}
 .gen-dot{width:10px;height:10px;border-radius:50%;background:var(--teal);animation:gen-pulse 1.1s ease-in-out infinite;flex:none}
+.gen-pct{margin-left:auto;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--teal)}
 @keyframes gen-pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1.15)}}
 .gen-caret{display:inline-block;width:7px;height:1em;margin-left:2px;background:var(--teal);vertical-align:-2px;animation:gen-blink .9s steps(1) infinite}
 @keyframes gen-blink{50%{opacity:0}}
@@ -256,7 +257,7 @@ def invoke_report(**payload):
     stage_box = st.empty()
     progress = st.progress(0)
     stream_box = st.empty()
-    shown = {'text': '', 'stage': -1}
+    shown = {'text': '', 'stage': -1, 'pct': 0}
     err_msgs = []
     state = {'result': None, 'error': None, 'done': False}
     user_id = st.session_state.cmm_user_id
@@ -281,17 +282,22 @@ def invoke_report(**payload):
         finally:
             state['done'] = True
 
+    def render_stage(index, pct):
+        label = REPORT_STAGES[index] if 0 <= index < len(REPORT_STAGES) else '即将完成…'
+        try:
+            stage_box.markdown(
+                '<div class="gen-stage"><span class="gen-dot"></span>' +
+                '<span>' + html.escape(label) + '</span>' +
+                '<span class="gen-pct">' + str(int(pct)) + '%</span>' +
+                '</div>', unsafe_allow_html=True)
+        except Exception:
+            pass
+
     def set_stage(index):
         if index == shown['stage']:
             return
         shown['stage'] = index
-        try:
-            stage_box.markdown(
-                '<div class="gen-stage"><span class="gen-dot"></span>' +
-                html.escape(REPORT_STAGES[index] if 0 <= index < len(REPORT_STAGES) else '即将完成…') +
-                '</div>', unsafe_allow_html=True)
-        except Exception:
-            pass
+        render_stage(index, shown['pct'])
 
     th = threading.Thread(target=worker, daemon=True)
     th.start()
@@ -299,7 +305,7 @@ def invoke_report(**payload):
     # 主线程按真实时间推进阶段，进度条持续爬升；到顶后小幅脉动，绝不僵住。
     start = time.time()
     bounds = [(0, 2, 8, 42), (2, 7, 42, 76), (7, 47, 76, 97)]
-    shown['pct'] = -1
+    shown['pct'] = 0
     while not state['done']:
         elapsed = time.time() - start
         if elapsed >= bounds[2][0]:
@@ -323,6 +329,7 @@ def invoke_report(**payload):
                 progress.progress(pct)
             except Exception:
                 pass
+            render_stage(shown['stage'], pct)
         if shown['text']:
             try:
                 stream_box.markdown(shown['text'] + '<span class="gen-caret"></span>', unsafe_allow_html=True)
@@ -333,6 +340,9 @@ def invoke_report(**payload):
     th.join()
     try:
         progress.progress(100)
+        # 报告完成后先定格在“即将完成… 100%”，短暂停留让用户看到进度走满，再清空进入报告页。
+        render_stage(len(REPORT_STAGES), 100)
+        time.sleep(0.7)
         stage_box.empty()
         progress.empty()
         stream_box.empty()
